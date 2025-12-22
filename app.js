@@ -197,26 +197,59 @@ class FlashcardApp {
 
         const recognition = new Recognition();
         recognition.lang = 'en-US';
-        recognition.interimResults = false;
+        recognition.interimResults = true;
+        recognition.continuous = true;
 
-        this.resultText.textContent = '聴いています...';
+        this.resultText.textContent = '聴いています... (話し終えたら少し待ってください)';
         this.testBtn.disabled = true;
 
         // Start Recording simultaneously
         this.startRecording();
 
+        let finalTranscript = '';
+        let silenceTimer = null;
+
+        const stopEverything = () => {
+            recognition.stop();
+            if (silenceTimer) clearTimeout(silenceTimer);
+        };
+
         recognition.onresult = (event) => {
-            const text = event.results[0][0].transcript;
-            this.displayResult(text);
+            let interimTranscript = '';
+            for (let i = event.resultIndex; i < event.results.length; ++i) {
+                if (event.results[i].isFinal) {
+                    finalTranscript += event.results[i][0].transcript;
+                } else {
+                    interimTranscript += event.results[i][0].transcript;
+                }
+            }
+
+            this.resultText.textContent = `認識中: ${finalTranscript || interimTranscript}`;
+
+            // 静止時間を検知して自動停止するタイマー
+            if (silenceTimer) clearTimeout(silenceTimer);
+            silenceTimer = setTimeout(() => {
+                if (finalTranscript || interimTranscript) {
+                    stopEverything();
+                }
+            }, 2000); // 2秒間沈黙したら停止
         };
 
         recognition.onerror = (event) => {
-            this.resultText.textContent = `エラー: ${event.error}`;
-            this.stopRecording();
-            this.testBtn.disabled = false;
+            console.error('Speech Recognition Error:', event.error);
+            if (event.error !== 'no-speech') {
+                this.resultText.textContent = `エラー: ${event.error}`;
+                this.stopRecording();
+                this.testBtn.disabled = false;
+            }
         };
 
         recognition.onend = () => {
+            if (finalTranscript) {
+                this.displayResult(finalTranscript);
+            } else {
+                this.resultText.textContent = '音声が検出されませんでした';
+            }
             this.stopRecording();
             this.testBtn.disabled = false;
         };
