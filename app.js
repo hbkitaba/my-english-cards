@@ -1,0 +1,335 @@
+class FlashcardApp {
+    constructor() {
+        this.cards = [];
+        this.currentIndex = -1;
+        this.isFlipped = false;
+        this.mediaRecorder = null;
+        this.audioChunks = [];
+        this.recordedAudioUrl = null;
+
+        // Elements
+        this.card = document.getElementById('flashcard');
+        this.jaText = document.getElementById('japanese-text');
+        this.enText = document.getElementById('english-text');
+        this.nextBtn = document.getElementById('next-btn');
+        this.prevBtn = document.getElementById('prev-btn');
+        this.readBtn = document.getElementById('read-btn');
+        this.testBtn = document.getElementById('test-btn');
+        this.recordBtn = document.getElementById('play-recording-btn');
+        this.fileInput = document.getElementById('file-input');
+        this.loadBtn = document.getElementById('load-btn');
+        this.cardCount = document.getElementById('card-count');
+        this.resultText = document.getElementById('result-text');
+        this.feedbackText = document.getElementById('feedback-text');
+
+        this.initEventListeners();
+        this.initAudio();
+        this.registerServiceWorker();
+    }
+
+    registerServiceWorker() {
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                const swContent = `
+                    self.addEventListener('install', (e) => self.skipWaiting());
+                    self.addEventListener('fetch', (e) => e.respondWith(fetch(e.request)));
+                `;
+                const blob = new Blob([swContent], { type: 'text/javascript' });
+                const url = URL.createObjectURL(blob);
+                navigator.serviceWorker.register(url).catch(err => console.log('SW register failed', err));
+            });
+        }
+    }
+
+    initEventListeners() {
+        this.loadBtn.addEventListener('click', () => this.fileInput.click());
+        this.fileInput.addEventListener('change', (e) => this.loadFile(e));
+        this.nextBtn.addEventListener('click', () => this.handleNext());
+        this.prevBtn.addEventListener('click', () => this.handlePrev());
+        this.card.addEventListener('click', () => this.toggleFlip());
+        this.readBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.readAloud();
+        });
+        this.testBtn.addEventListener('click', () => this.startSpeechRecognition());
+        this.recordBtn.addEventListener('click', () => this.playRecording());
+    }
+
+    initAudio() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            console.warn('MediaDevices API not supported');
+        }
+    }
+
+    async loadFile(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const content = await file.text();
+        this.parseMarkdown(content);
+
+        if (this.cards.length > 0) {
+            this.currentIndex = -1;
+            this.showToast(`${this.cards.length}枚のカードを読み込みました`);
+            this.handleNext();
+        }
+    }
+
+    parseMarkdown(content) {
+        this.cards = [];
+        const lines = content.split('\n');
+        let currentJa = '';
+        let currentEn = '';
+
+        const saveCard = () => {
+            if (currentJa && currentEn) {
+                this.cards.push({
+                    japanese: currentJa.trim(),
+                    english: currentEn.trim()
+                });
+            }
+            currentJa = '';
+            currentEn = '';
+        };
+
+        lines.forEach(line => {
+            const stripped = line.trim();
+            if (!stripped || stripped.startsWith('#') || stripped.startsWith('- [x]')) {
+                saveCard();
+                return;
+            }
+
+            if (stripped.startsWith('- [ ]')) {
+                saveCard();
+                currentJa = stripped.substring(5).trim();
+            } else if (currentJa && (line.startsWith('    - ') || line.startsWith('\t- '))) {
+                const en = line.replace(/^\s*-\s*/, '').trim();
+                currentEn = currentEn ? `${currentEn} ${en}` : en;
+            } else if (currentJa && currentEn && stripped && (line.startsWith('    ') || line.startsWith('\t'))) {
+                currentEn += ` ${stripped}`;
+            }
+        });
+        saveCard();
+    }
+
+    handleNext() {
+        if (this.cards.length === 0) return;
+
+        // State: Japanese -> English -> Read -> Next Card
+        if (this.currentIndex === -1) {
+            this.currentIndex = 0;
+            this.showCard(false);
+        } else if (!this.isFlipped) {
+            this.toggleFlip(true);
+        } else {
+            this.currentIndex = (this.currentIndex + 1) % this.cards.length;
+            this.showCard(false);
+        }
+        this.updateUI();
+    }
+
+    handlePrev() {
+        if (this.currentIndex <= 0) return;
+        this.currentIndex--;
+        this.showCard(false);
+        this.updateUI();
+    }
+
+    showCard(flipped) {
+        const card = this.cards[this.currentIndex];
+        this.jaText.textContent = card.japanese;
+        this.enText.textContent = card.english;
+        this.isFlipped = flipped;
+
+        if (flipped) {
+            this.card.classList.add('is-flipped');
+        } else {
+            this.card.classList.remove('is-flipped');
+        }
+
+        // Reset test results
+        this.resultText.textContent = '';
+        this.feedbackText.textContent = '';
+        this.cleanupRecording();
+    }
+
+    toggleFlip(forceState) {
+        if (this.currentIndex === -1) return;
+        this.isFlipped = forceState !== undefined ? forceState : !this.isFlipped;
+        this.card.classList.toggle('is-flipped', this.isFlipped);
+        this.updateUI();
+    }
+
+    updateUI() {
+        this.cardCount.textContent = `カード: ${this.currentIndex + 1}/${this.cards.length}`;
+        this.prevBtn.disabled = this.currentIndex <= 0;
+        this.readBtn.disabled = !this.isFlipped;
+        this.testBtn.disabled = !this.isFlipped;
+        this.recordBtn.disabled = !this.recordedAudioUrl;
+    }
+
+    readAloud() {
+        if (this.currentIndex === -1) return;
+        const text = this.cards[this.currentIndex].english;
+
+        // Stop any current speech
+        window.speechSynthesis.cancel();
+
+        const uttr = new SpeechSynthesisUtterance(text);
+        uttr.lang = 'en-US';
+        uttr.rate = 0.9; // Slightly slower for better clarity
+
+        // Find a natural English voice if possible
+        const voices = window.speechSynthesis.getVoices();
+        const englishVoice = voices.find(v => v.lang.startsWith('en') && v.name.includes('Google')) ||
+            voices.find(v => v.lang.startsWith('en'));
+        if (englishVoice) uttr.voice = englishVoice;
+
+        window.speechSynthesis.speak(uttr);
+    }
+
+    async startSpeechRecognition() {
+        const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!Recognition) {
+            this.showToast('このブラウザは音声認識に対応していません。ChromeまたはSafariをお使いください。');
+            return;
+        }
+
+        const recognition = new Recognition();
+        recognition.lang = 'en-US';
+        recognition.interimResults = false;
+
+        this.resultText.textContent = '聴いています...';
+        this.testBtn.disabled = true;
+
+        // Start Recording simultaneously
+        this.startRecording();
+
+        recognition.onresult = (event) => {
+            const text = event.results[0][0].transcript;
+            this.displayResult(text);
+        };
+
+        recognition.onerror = (event) => {
+            this.resultText.textContent = `エラー: ${event.error}`;
+            this.stopRecording();
+            this.testBtn.disabled = false;
+        };
+
+        recognition.onend = () => {
+            this.stopRecording();
+            this.testBtn.disabled = false;
+        };
+
+        recognition.start();
+    }
+
+    async startRecording() {
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            this.mediaRecorder = new MediaRecorder(stream);
+            this.audioChunks = [];
+
+            this.mediaRecorder.ondataavailable = (e) => {
+                this.audioChunks.push(e.data);
+            };
+
+            this.mediaRecorder.onstop = () => {
+                const audioBlob = new Blob(this.audioChunks, { type: 'audio/wav' });
+                this.recordedAudioUrl = URL.createObjectURL(audioBlob);
+                this.updateUI();
+            };
+
+            this.mediaRecorder.start();
+        } catch (err) {
+            console.error('録音開始エラー:', err);
+        }
+    }
+
+    stopRecording() {
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            this.mediaRecorder.stop();
+            this.mediaRecorder.stream.getTracks().forEach(track => track.stop());
+        }
+    }
+
+    playRecording() {
+        if (this.recordedAudioUrl) {
+            const audio = new Audio(this.recordedAudioUrl);
+            audio.play();
+        }
+    }
+
+    cleanupRecording() {
+        if (this.recordedAudioUrl) {
+            URL.revokeObjectURL(this.recordedAudioUrl);
+            this.recordedAudioUrl = null;
+        }
+        this.updateUI();
+    }
+
+    displayResult(recognizedText) {
+        const targetText = this.cards[this.currentIndex].english;
+        this.resultText.textContent = `認識結果: ${recognizedText}`;
+
+        const normalize = (s) => s.toLowerCase().replace(/[^\w\s]/g, '').trim();
+        const normTarget = normalize(targetText);
+        const normRecognized = normalize(recognizedText);
+
+        if (normTarget === normRecognized) {
+            this.resultText.style.color = '#10b981';
+            this.resultText.textContent += ' (Perfect!)';
+            this.feedbackText.textContent = '素晴らしい！正確に発音できています。';
+        } else {
+            this.resultText.style.color = '#f59e0b';
+            this.generateFeedback(targetText, recognizedText);
+        }
+    }
+
+    generateFeedback(target, recognized) {
+        const normalize = (s) => s.toLowerCase().replace(/[^\w\s]/g, '').trim();
+        const targetWords = normalize(target).split(/\s+/);
+        const recognizedWords = normalize(recognized).split(/\s+/);
+
+        const missing = targetWords.filter(w => !recognizedWords.includes(w));
+
+        let feedback = '';
+        if (missing.length > 0) {
+            feedback += `聞き取れなかった単語: ${missing.join(', ')}\n`;
+
+            const adviceMap = {
+                'th': ' "th" は舌を歯に挟んで。',
+                'r': ' "r" は舌を丸めて。',
+                'l': ' "l" は舌先を前歯の裏に。',
+                'v': ' "v" は下唇を軽く噛んで。',
+                'f': ' "f" も下唇を軽く噛んで。'
+            };
+
+            const uniqueAdvice = new Set();
+            missing.forEach(word => {
+                Object.keys(adviceMap).forEach(sound => {
+                    if (word.includes(sound)) uniqueAdvice.add(adviceMap[sound]);
+                });
+            });
+
+            if (uniqueAdvice.size > 0) {
+                feedback += Array.from(uniqueAdvice).join('');
+            } else {
+                feedback += ' 滑らかに繋げて読む（リンキング）を意識しましょう。';
+            }
+        }
+
+        this.feedbackText.textContent = feedback;
+    }
+
+    showToast(msg) {
+        const toast = document.getElementById('toast');
+        toast.textContent = msg;
+        toast.classList.add('show');
+        setTimeout(() => toast.classList.remove('show'), 3000);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    window.app = new FlashcardApp();
+});
