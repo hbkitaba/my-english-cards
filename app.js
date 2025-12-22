@@ -6,6 +6,8 @@ class FlashcardApp {
         this.mediaRecorder = null;
         this.audioChunks = [];
         this.recordedAudioUrl = null;
+        this.isListening = false;
+        this.recognition = null;
 
         // Elements
         this.card = document.getElementById('flashcard');
@@ -189,33 +191,34 @@ class FlashcardApp {
     }
 
     async startSpeechRecognition() {
+        if (this.isListening) {
+            this.stopSpeechRecognition();
+            return;
+        }
+
         const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!Recognition) {
             this.showToast('このブラウザは音声認識に対応していません。ChromeまたはSafariをお使いください。');
             return;
         }
 
-        const recognition = new Recognition();
-        recognition.lang = 'en-US';
-        recognition.interimResults = true;
-        recognition.continuous = true;
+        this.isListening = true;
+        this.recognition = new Recognition();
+        this.recognition.lang = 'en-US';
+        this.recognition.interimResults = true;
+        this.recognition.continuous = true;
 
-        this.resultText.textContent = '聴いています... (話し終えたら少し待ってください)';
-        this.testBtn.disabled = true;
+        this.resultText.textContent = '聴いています... (話し終えたらボタンを押して終了)';
+        this.testBtn.textContent = '⏹️ 停止して結果を見る';
+        this.testBtn.classList.add('listening');
 
         // Start Recording simultaneously
         this.startRecording();
 
         let finalTranscript = '';
         let interimTranscript = '';
-        let silenceTimer = null;
 
-        const stopEverything = () => {
-            if (recognition) recognition.stop();
-            if (silenceTimer) clearTimeout(silenceTimer);
-        };
-
-        recognition.onresult = (event) => {
+        this.recognition.onresult = (event) => {
             interimTranscript = '';
             let newFinal = '';
             for (let i = event.resultIndex; i < event.results.length; ++i) {
@@ -231,35 +234,39 @@ class FlashcardApp {
             if (currentTotal) {
                 this.resultText.textContent = `認識中: ${currentTotal}`;
             }
-
-            // 静止時間を検知して自動停止するタイマー
-            if (silenceTimer) clearTimeout(silenceTimer);
-            silenceTimer = setTimeout(() => {
-                stopEverything();
-            }, 3000); // 3秒間に延長
         };
 
-        recognition.onerror = (event) => {
+        this.recognition.onerror = (event) => {
             console.error('Speech Recognition Error:', event.error);
             if (event.error !== 'no-speech' && event.error !== 'aborted') {
                 this.resultText.textContent = `エラー: ${event.error}`;
-                this.stopRecording();
-                this.testBtn.disabled = false;
+                this.stopSpeechRecognition();
             }
         };
 
-        recognition.onend = () => {
-            const finalResult = (finalTranscript + interimTranscript).trim();
-            if (finalResult) {
-                this.displayResult(finalResult);
-            } else {
-                this.resultText.textContent = '音声が検出されませんでした。もう少しハッキリ話してみてください。';
+        this.recognition.onend = () => {
+            if (!this.isListening) { // Only process results if recognition was stopped by user/error, not by internal toggle
+                const finalResult = (finalTranscript + interimTranscript).trim();
+                if (finalResult) {
+                    this.displayResult(finalResult);
+                } else {
+                    this.resultText.textContent = '音声が検出されませんでした。';
+                }
             }
-            this.stopRecording();
-            this.testBtn.disabled = false;
         };
 
-        recognition.start();
+        this.recognition.start();
+    }
+
+    stopSpeechRecognition() {
+        this.isListening = false;
+        if (this.recognition) {
+            this.recognition.stop();
+        }
+        this.stopRecording();
+        this.testBtn.textContent = '🎤 音読テスト';
+        this.testBtn.classList.remove('listening');
+        this.updateUI();
     }
 
     async startRecording() {
