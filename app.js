@@ -207,37 +207,41 @@ class FlashcardApp {
         this.startRecording();
 
         let finalTranscript = '';
+        let interimTranscript = '';
         let silenceTimer = null;
 
         const stopEverything = () => {
-            recognition.stop();
+            if (recognition) recognition.stop();
             if (silenceTimer) clearTimeout(silenceTimer);
         };
 
         recognition.onresult = (event) => {
-            let interimTranscript = '';
+            interimTranscript = '';
+            let newFinal = '';
             for (let i = event.resultIndex; i < event.results.length; ++i) {
                 if (event.results[i].isFinal) {
-                    finalTranscript += event.results[i][0].transcript;
+                    newFinal += event.results[i][0].transcript;
                 } else {
                     interimTranscript += event.results[i][0].transcript;
                 }
             }
+            finalTranscript += newFinal;
 
-            this.resultText.textContent = `認識中: ${finalTranscript || interimTranscript}`;
+            const currentTotal = (finalTranscript + interimTranscript).trim();
+            if (currentTotal) {
+                this.resultText.textContent = `認識中: ${currentTotal}`;
+            }
 
             // 静止時間を検知して自動停止するタイマー
             if (silenceTimer) clearTimeout(silenceTimer);
             silenceTimer = setTimeout(() => {
-                if (finalTranscript || interimTranscript) {
-                    stopEverything();
-                }
-            }, 2000); // 2秒間沈黙したら停止
+                stopEverything();
+            }, 3000); // 3秒間に延長
         };
 
         recognition.onerror = (event) => {
             console.error('Speech Recognition Error:', event.error);
-            if (event.error !== 'no-speech') {
+            if (event.error !== 'no-speech' && event.error !== 'aborted') {
                 this.resultText.textContent = `エラー: ${event.error}`;
                 this.stopRecording();
                 this.testBtn.disabled = false;
@@ -245,10 +249,11 @@ class FlashcardApp {
         };
 
         recognition.onend = () => {
-            if (finalTranscript) {
-                this.displayResult(finalTranscript);
+            const finalResult = (finalTranscript + interimTranscript).trim();
+            if (finalResult) {
+                this.displayResult(finalResult);
             } else {
-                this.resultText.textContent = '音声が検出されませんでした';
+                this.resultText.textContent = '音声が検出されませんでした。もう少しハッキリ話してみてください。';
             }
             this.stopRecording();
             this.testBtn.disabled = false;
