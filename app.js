@@ -227,15 +227,21 @@ class FlashcardApp {
     async startRecording() {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            this.mediaRecorder = new MediaRecorder(stream);
+
+            // iPad/Safari supports audio/mp4, Chrome supports audio/webm
+            const mimeType = MediaRecorder.isTypeSupported('audio/mp4')
+                ? 'audio/mp4'
+                : 'audio/webm';
+
+            this.mediaRecorder = new MediaRecorder(stream, { mimeType });
             this.audioChunks = [];
 
             this.mediaRecorder.ondataavailable = (e) => {
-                this.audioChunks.push(e.data);
+                if (e.data.size > 0) this.audioChunks.push(e.data);
             };
 
             this.mediaRecorder.onstop = () => {
-                const audioBlob = new Blob(this.audioChunks, { type: 'audio/wav' });
+                const audioBlob = new Blob(this.audioChunks, { type: mimeType });
                 this.recordedAudioUrl = URL.createObjectURL(audioBlob);
                 this.updateUI();
             };
