@@ -165,27 +165,31 @@ class FlashcardApp {
     updateUI() {
         this.cardCount.textContent = `カード: ${this.currentIndex + 1}/${this.cards.length}`;
         this.prevBtn.disabled = this.currentIndex <= 0;
-        this.readBtn.disabled = !this.isFlipped;
+        this.readBtn.disabled = this.currentIndex === -1;
         this.testBtn.disabled = !this.isFlipped;
         this.recordBtn.disabled = !this.recordedAudioUrl;
     }
 
     readAloud() {
         if (this.currentIndex === -1) return;
-        const text = this.cards[this.currentIndex].english;
+        const card = this.cards[this.currentIndex];
+        const isEnglish = this.isFlipped;
+        const text = isEnglish ? card.english : card.japanese;
+        const lang = isEnglish ? 'en-US' : 'ja-JP';
+        const langPrefix = isEnglish ? 'en' : 'ja';
 
         // Stop any current speech
         window.speechSynthesis.cancel();
 
         const uttr = new SpeechSynthesisUtterance(text);
-        uttr.lang = 'en-US';
-        uttr.rate = 0.9; // Slightly slower for better clarity
+        uttr.lang = lang;
+        uttr.rate = isEnglish ? 0.9 : 1.0; // Slightly slower for English clarity
 
-        // Find a natural English voice if possible
+        // Find a natural voice for the target language if possible
         const voices = window.speechSynthesis.getVoices();
-        const englishVoice = voices.find(v => v.lang.startsWith('en') && v.name.includes('Google')) ||
-            voices.find(v => v.lang.startsWith('en'));
-        if (englishVoice) uttr.voice = englishVoice;
+        const voice = voices.find(v => v.lang.toLowerCase().startsWith(langPrefix) && v.name.includes('Google')) ||
+            voices.find(v => v.lang.toLowerCase().startsWith(langPrefix));
+        if (voice) uttr.voice = voice;
 
         window.speechSynthesis.speak(uttr);
     }
