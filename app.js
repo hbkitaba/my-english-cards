@@ -8,6 +8,8 @@ class FlashcardApp {
         this.recordedAudioUrl = null;
         this.isListening = false;
         this.recognition = null;
+        this.voices = [];
+        this.speechRequestId = 0;
 
         // Elements
         this.card = document.getElementById('flashcard');
@@ -26,6 +28,7 @@ class FlashcardApp {
 
         this.initEventListeners();
         this.initAudio();
+        this.initSpeechSynthesis();
         this.registerServiceWorker();
     }
 
@@ -60,6 +63,25 @@ class FlashcardApp {
     initAudio() {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             console.warn('MediaDevices API not supported');
+        }
+    }
+
+    initSpeechSynthesis() {
+        if (!('speechSynthesis' in window)) return;
+
+        const updateVoices = () => {
+            const loaded = window.speechSynthesis.getVoices();
+            if (loaded.length > 0) {
+                this.voices = loaded;
+            }
+        };
+
+        // Trigger asynchronous voice list loading on desktop browsers at startup
+        updateVoices();
+        if (typeof window.speechSynthesis.addEventListener === 'function') {
+            window.speechSynthesis.addEventListener('voiceschanged', updateVoices);
+        } else {
+            window.speechSynthesis.onvoiceschanged = updateVoices;
         }
     }
 
@@ -170,28 +192,89 @@ class FlashcardApp {
         this.recordBtn.disabled = !this.recordedAudioUrl;
     }
 
-    readAloud() {
-        if (this.currentIndex === -1) return;
-        const card = this.cards[this.currentIndex];
-        const isEnglish = this.isFlipped;
-        const text = isEnglish ? card.english : card.japanese;
-        const lang = isEnglish ? 'en-US' : 'ja-JP';
-        const langPrefix = isEnglish ? 'en' : 'ja';
+    getAvailableVoices() {
+        if (!('speechSynthesis' in window)) return [];
+        const current = window.speechSynthesis.getVoices();
+        if (current.length > 0) {
+            this.voices = current;
+        }
+        return this.voices;
+    }
 
+    waitForVoices(timeoutMs = 1000) {
+        return new Promise((resolve) => {
+            const voices = this.getAvailableVoices();
+            if (voices.length > 0) {
+                resolve(voices);
+                return;
+            }
+
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (typeof window.speechSynthesis.removeEventListener === 'function') {
+                    window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
+                }
+                resolve(this.getAvailableVoices());
+            };
+
+            const onVoicesChanged = () => {
+                if (window.speechSynthesis.getVoices().length > 0) {
+                    finish();
+                }
+            };
+
+            if (typeof window.speechSynthesis.addEventListener === 'function') {
+                window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
+            }
+            const timer = setTimeout(finish, timeoutMs);
+        });
+    }
+
+    selectVoice(voices, langPrefix) {
+        return voices.find(v => v.lang.toLowerCase().startsWith(langPrefix) && v.name.includes('Google')) ||
+            voices.find(v => v.lang.toLowerCase().startsWith(langPrefix));
+    }
+
+    speakText(text, lang, langPrefix, rate, voices) {
         // Stop any current speech
         window.speechSynthesis.cancel();
 
         const uttr = new SpeechSynthesisUtterance(text);
         uttr.lang = lang;
-        uttr.rate = isEnglish ? 0.9 : 1.0; // Slightly slower for English clarity
+        uttr.rate = rate;
 
-        // Find a natural voice for the target language if possible
-        const voices = window.speechSynthesis.getVoices();
-        const voice = voices.find(v => v.lang.toLowerCase().startsWith(langPrefix) && v.name.includes('Google')) ||
-            voices.find(v => v.lang.toLowerCase().startsWith(langPrefix));
+        const voice = this.selectVoice(voices, langPrefix);
         if (voice) uttr.voice = voice;
 
         window.speechSynthesis.speak(uttr);
+    }
+
+    readAloud() {
+        if (this.currentIndex === -1 || !('speechSynthesis' in window)) return;
+        const card = this.cards[this.currentIndex];
+        const isEnglish = this.isFlipped;
+        const text = isEnglish ? card.english : card.japanese;
+        const lang = isEnglish ? 'en-US' : 'ja-JP';
+        const langPrefix = isEnglish ? 'en' : 'ja';
+        const rate = isEnglish ? 0.9 : 1.0; // Slightly slower for English clarity
+
+        const requestId = ++this.speechRequestId;
+        const voices = this.getAvailableVoices();
+
+        if (voices.length > 0) {
+            // Speak synchronously in the user gesture handler for iOS/iPadOS Safari compatibility
+            this.speakText(text, lang, langPrefix, rate, voices);
+            return;
+        }
+
+        // Wait for async voice list loading on desktop browsers before the first utterance
+        this.waitForVoices().then((loadedVoices) => {
+            if (requestId !== this.speechRequestId) return;
+            this.speakText(text, lang, langPrefix, rate, loadedVoices);
+        });
     }
 
     async startSpeechRecognition() {
