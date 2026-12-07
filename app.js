@@ -10,6 +10,14 @@ class FlashcardApp {
         this.recognition = null;
         this.voices = [];
         this.speechRequestId = 0;
+        this.isContinuousPlaying = false;
+        this.continuousSessionId = 0;
+        this.continuousTimer = null;
+        this.continuousPauseResolve = null;
+        this.currentUtterance = null;
+        this.currentUtteranceResolve = null;
+        this.playQueue = [];
+        this.queuePos = 0;
 
         // Elements
         this.card = document.getElementById('flashcard');
@@ -25,6 +33,9 @@ class FlashcardApp {
         this.cardCount = document.getElementById('card-count');
         this.resultText = document.getElementById('result-text');
         this.feedbackText = document.getElementById('feedback-text');
+        this.continuousBtn = document.getElementById('continuous-btn');
+        this.repeatCheckbox = document.getElementById('repeat-checkbox');
+        this.randomCheckbox = document.getElementById('random-checkbox');
 
         this.initEventListeners();
         this.initAudio();
@@ -51,13 +62,24 @@ class FlashcardApp {
         this.fileInput.addEventListener('change', (e) => this.loadFile(e));
         this.nextBtn.addEventListener('click', () => this.handleNext());
         this.prevBtn.addEventListener('click', () => this.handlePrev());
-        this.card.addEventListener('click', () => this.toggleFlip());
+        this.card.addEventListener('click', () => this.handleManualFlip());
         this.readBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             this.readAloud();
         });
         this.testBtn.addEventListener('click', () => this.startSpeechRecognition());
         this.recordBtn.addEventListener('click', () => this.playRecording());
+        this.continuousBtn.addEventListener('click', () => this.toggleContinuousPlay());
+        this.repeatCheckbox.addEventListener('change', () => {
+            this.syncOptionToggleStyle(this.repeatCheckbox);
+            if (this.isContinuousPlaying) {
+                this.updateContinuousStatus(this.resultText.textContent);
+            }
+        });
+        this.randomCheckbox.addEventListener('change', () => {
+            this.syncOptionToggleStyle(this.randomCheckbox);
+            this.handleRandomOptionChange();
+        });
     }
 
     initAudio() {
@@ -89,6 +111,7 @@ class FlashcardApp {
         const file = e.target.files[0];
         if (!file) return;
 
+        this.stopContinuousPlay();
         const content = await file.text();
         this.parseMarkdown(content);
 
@@ -138,6 +161,7 @@ class FlashcardApp {
 
     handleNext() {
         if (this.cards.length === 0) return;
+        this.stopContinuousPlay();
 
         // State: Japanese -> English -> Read -> Next Card
         if (this.currentIndex === -1) {
@@ -154,9 +178,16 @@ class FlashcardApp {
 
     handlePrev() {
         if (this.currentIndex <= 0) return;
+        this.stopContinuousPlay();
         this.currentIndex--;
         this.showCard(false);
         this.updateUI();
+    }
+
+    handleManualFlip() {
+        if (this.currentIndex === -1) return;
+        this.stopContinuousPlay();
+        this.toggleFlip();
     }
 
     showCard(flipped) {
@@ -172,6 +203,7 @@ class FlashcardApp {
         }
 
         // Reset test results
+        this.resultText.style.color = '';
         this.resultText.textContent = '';
         this.feedbackText.textContent = '';
         this.cleanupRecording();
@@ -184,12 +216,22 @@ class FlashcardApp {
         this.updateUI();
     }
 
+    syncOptionToggleStyle(checkbox) {
+        const label = checkbox.closest('.option-toggle');
+        if (label) {
+            label.classList.toggle('active', checkbox.checked);
+        }
+    }
+
     updateUI() {
         this.cardCount.textContent = `カード: ${this.currentIndex + 1}/${this.cards.length}`;
         this.prevBtn.disabled = this.currentIndex <= 0;
         this.readBtn.disabled = this.currentIndex === -1;
-        this.testBtn.disabled = !this.isFlipped;
+        this.testBtn.disabled = !this.isFlipped || this.isContinuousPlaying;
         this.recordBtn.disabled = !this.recordedAudioUrl;
+        this.continuousBtn.disabled = this.cards.length === 0;
+        this.continuousBtn.textContent = this.isContinuousPlaying ? '⏹ 連続再生を停止' : '▶ 連続再生';
+        this.continuousBtn.classList.toggle('playing', this.isContinuousPlaying);
     }
 
     getAvailableVoices() {
@@ -238,9 +280,10 @@ class FlashcardApp {
             voices.find(v => v.lang.toLowerCase().startsWith(langPrefix));
     }
 
-    speakText(text, lang, langPrefix, rate, voices) {
-        // Stop any current speech
-        window.speechSynthesis.cancel();
+    createUtterance(text, isEnglish, voices) {
+        const lang = isEnglish ? 'en-US' : 'ja-JP';
+        const langPrefix = isEnglish ? 'en' : 'ja';
+        const rate = isEnglish ? 0.9 : 1.0; // Slightly slower for English clarity
 
         const uttr = new SpeechSynthesisUtterance(text);
         uttr.lang = lang;
@@ -249,35 +292,260 @@ class FlashcardApp {
         const voice = this.selectVoice(voices, langPrefix);
         if (voice) uttr.voice = voice;
 
+        return uttr;
+    }
+
+    speakText(text, isEnglish, voices) {
+        // Stop any current speech
+        window.speechSynthesis.cancel();
+
+        const uttr = this.createUtterance(text, isEnglish, voices);
+        this.currentUtterance = uttr;
         window.speechSynthesis.speak(uttr);
     }
 
     readAloud() {
         if (this.currentIndex === -1 || !('speechSynthesis' in window)) return;
+        this.stopContinuousPlay();
+
         const card = this.cards[this.currentIndex];
         const isEnglish = this.isFlipped;
         const text = isEnglish ? card.english : card.japanese;
-        const lang = isEnglish ? 'en-US' : 'ja-JP';
-        const langPrefix = isEnglish ? 'en' : 'ja';
-        const rate = isEnglish ? 0.9 : 1.0; // Slightly slower for English clarity
 
         const requestId = ++this.speechRequestId;
         const voices = this.getAvailableVoices();
 
         if (voices.length > 0) {
             // Speak synchronously in the user gesture handler for iOS/iPadOS Safari compatibility
-            this.speakText(text, lang, langPrefix, rate, voices);
+            this.speakText(text, isEnglish, voices);
             return;
         }
 
         // Wait for async voice list loading on desktop browsers before the first utterance
         this.waitForVoices().then((loadedVoices) => {
             if (requestId !== this.speechRequestId) return;
-            this.speakText(text, lang, langPrefix, rate, loadedVoices);
+            this.speakText(text, isEnglish, loadedVoices);
         });
     }
 
+    shuffleArray(arr) {
+        const copy = [...arr];
+        for (let i = copy.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        return copy;
+    }
+
+    buildPlayQueue(fromStart = false) {
+        const indices = this.cards.map((_, i) => i);
+        if (this.randomCheckbox.checked) {
+            const shuffled = this.shuffleArray(indices);
+            // Avoid repeating the same card consecutively across repeat cycles
+            if (fromStart && shuffled.length > 1 && shuffled[0] === this.currentIndex) {
+                const swapIdx = 1 + Math.floor(Math.random() * (shuffled.length - 1));
+                [shuffled[0], shuffled[swapIdx]] = [shuffled[swapIdx], shuffled[0]];
+            }
+            return shuffled;
+        }
+        const startIdx = (!fromStart && this.currentIndex >= 0) ? this.currentIndex : 0;
+        return indices.slice(startIdx);
+    }
+
+    handleRandomOptionChange() {
+        if (!this.isContinuousPlaying) return;
+        if (this.randomCheckbox.checked) {
+            const remaining = this.playQueue.slice(this.queuePos + 1);
+            this.playQueue = [
+                ...this.playQueue.slice(0, this.queuePos + 1),
+                ...this.shuffleArray(remaining)
+            ];
+        } else {
+            const sequentialRest = [];
+            for (let i = this.currentIndex + 1; i < this.cards.length; i++) {
+                sequentialRest.push(i);
+            }
+            this.playQueue = [
+                ...this.playQueue.slice(0, this.queuePos + 1),
+                ...sequentialRest
+            ];
+        }
+        this.updateContinuousStatus(this.resultText.textContent);
+    }
+
+    updateContinuousStatus(statusMsg) {
+        this.resultText.style.color = '';
+        this.resultText.textContent = statusMsg;
+        const flags = [];
+        if (this.repeatCheckbox.checked) flags.push('repeat');
+        if (this.randomCheckbox.checked) flags.push('random');
+        const flagSuffix = flags.length > 0 ? ` (${flags.join(', ')})` : '';
+        this.feedbackText.textContent = `再生順: ${this.queuePos + 1}/${this.playQueue.length}${flagSuffix}`;
+    }
+
+    speakAndWait(text, isEnglish, sessionId) {
+        return new Promise((resolve) => {
+            if (sessionId !== this.continuousSessionId) {
+                resolve();
+                return;
+            }
+
+            const voices = this.getAvailableVoices();
+            const uttr = this.createUtterance(text, isEnglish, voices);
+            this.currentUtterance = uttr;
+
+            let settled = false;
+            const done = () => {
+                if (settled) return;
+                settled = true;
+                if (this.currentUtterance === uttr) {
+                    this.currentUtterance = null;
+                }
+                if (this.currentUtteranceResolve === done) {
+                    this.currentUtteranceResolve = null;
+                }
+                resolve();
+            };
+
+            this.currentUtteranceResolve = done;
+            uttr.onend = done;
+            uttr.onerror = done;
+
+            window.speechSynthesis.speak(uttr);
+        });
+    }
+
+    waitContinuousPause(ms, sessionId) {
+        return new Promise((resolve) => {
+            if (sessionId !== this.continuousSessionId) {
+                resolve();
+                return;
+            }
+            this.continuousPauseResolve = resolve;
+            this.continuousTimer = setTimeout(() => {
+                this.continuousTimer = null;
+                this.continuousPauseResolve = null;
+                resolve();
+            }, ms);
+        });
+    }
+
+    toggleContinuousPlay() {
+        if (this.isContinuousPlaying) {
+            this.stopContinuousPlay();
+        } else {
+            this.startContinuousPlay();
+        }
+    }
+
+    async startContinuousPlay() {
+        if (this.cards.length === 0 || !('speechSynthesis' in window)) return;
+        if (this.isListening) {
+            this.stopSpeechRecognition();
+        }
+
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+            window.speechSynthesis.cancel();
+        }
+
+        this.isContinuousPlaying = true;
+        const sessionId = ++this.continuousSessionId;
+        this.playQueue = this.buildPlayQueue(false);
+        this.queuePos = 0;
+        this.updateUI();
+
+        const voices = this.getAvailableVoices();
+        if (voices.length === 0) {
+            await this.waitForVoices();
+            if (sessionId !== this.continuousSessionId) return;
+        }
+
+        await this.runContinuousLoop(sessionId);
+    }
+
+    async runContinuousLoop(sessionId) {
+        const playbackSteps = [
+            { isEnglish: true, label: '英語 (1回目 / 全2回)', pauseAfterMs: 400 },
+            { isEnglish: true, label: '英語 (2回目 / 全2回)', pauseAfterMs: 500 },
+            { isEnglish: false, label: '日本語 (1回目 / 全1回)', pauseAfterMs: 500 },
+            { isEnglish: true, label: '英語 (1回目 / 全3回)', pauseAfterMs: 400 },
+            { isEnglish: true, label: '英語 (2回目 / 全3回)', pauseAfterMs: 400 },
+            { isEnglish: true, label: '英語 (3回目 / 全3回)', pauseAfterMs: 800 }
+        ];
+
+        while (sessionId === this.continuousSessionId && this.queuePos < this.playQueue.length) {
+            const cardIdx = this.playQueue[this.queuePos];
+            const card = this.cards[cardIdx];
+
+            this.currentIndex = cardIdx;
+            this.showCard(playbackSteps[0].isEnglish);
+
+            for (const step of playbackSteps) {
+                if (sessionId !== this.continuousSessionId) return;
+
+                if (this.isFlipped !== step.isEnglish) {
+                    this.toggleFlip(step.isEnglish);
+                }
+                this.updateContinuousStatus(`連続再生中: ${step.label}`);
+
+                const text = step.isEnglish ? card.english : card.japanese;
+                await this.speakAndWait(text, step.isEnglish, sessionId);
+                if (sessionId !== this.continuousSessionId) return;
+
+                await this.waitContinuousPause(step.pauseAfterMs, sessionId);
+                if (sessionId !== this.continuousSessionId) return;
+            }
+
+            this.queuePos++;
+            if (this.queuePos >= this.playQueue.length && this.repeatCheckbox.checked) {
+                this.playQueue = this.buildPlayQueue(true);
+                this.queuePos = 0;
+            }
+        }
+
+        if (sessionId === this.continuousSessionId) {
+            this.stopContinuousPlay(true);
+        }
+    }
+
+    stopContinuousPlay(completed = false) {
+        if (!this.isContinuousPlaying && !completed) return;
+        this.isContinuousPlaying = false;
+        this.continuousSessionId++;
+
+        if (this.continuousTimer) {
+            clearTimeout(this.continuousTimer);
+            this.continuousTimer = null;
+        }
+        if (this.continuousPauseResolve) {
+            const resolvePause = this.continuousPauseResolve;
+            this.continuousPauseResolve = null;
+            resolvePause();
+        }
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+        }
+        if (this.currentUtteranceResolve) {
+            const resolveUtterance = this.currentUtteranceResolve;
+            this.currentUtteranceResolve = null;
+            resolveUtterance();
+        }
+        this.currentUtterance = null;
+
+        this.updateUI();
+        if (completed) {
+            this.resultText.style.color = '#10b981';
+            this.resultText.textContent = '連続再生が完了しました。';
+            this.feedbackText.textContent = '';
+        } else if (this.resultText.textContent.startsWith('連続再生中:')) {
+            this.resultText.style.color = '';
+            this.resultText.textContent = '連続再生を停止しました。';
+            this.feedbackText.textContent = '';
+        }
+    }
+
     async startSpeechRecognition() {
+        this.stopContinuousPlay();
         if (this.isListening) {
             this.stopSpeechRecognition();
             return;

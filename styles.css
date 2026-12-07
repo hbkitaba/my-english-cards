@@ -165,6 +165,60 @@ footer {
     gap: 8px;
 }
 
+.continuous-controls {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.continuous-btn {
+    flex: 2;
+    height: 44px;
+    background: rgba(99, 102, 241, 0.15);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: #a5b4fc;
+    font-size: 0.9rem;
+}
+
+.continuous-btn.playing {
+    background: rgba(99, 102, 241, 0.35);
+    border-color: var(--primary);
+    color: #ffffff;
+    box-shadow: 0 0 15px rgba(99, 102, 241, 0.4);
+    animation: pulse 1.5s infinite;
+}
+
+.option-toggle {
+    flex: 1;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 12px;
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.2s;
+}
+
+.option-toggle input {
+    accent-color: var(--primary);
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+}
+
+.option-toggle.active {
+    background: rgba(99, 102, 241, 0.2);
+    border-color: var(--primary);
+    color: var(--text);
+}
+
 button {
     font-family: inherit;
     border: none;
