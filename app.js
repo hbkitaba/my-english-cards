@@ -18,6 +18,7 @@ class FlashcardApp {
         this.currentUtteranceResolve = null;
         this.playQueue = [];
         this.queuePos = 0;
+        this.wakeLock = null;
 
         // Elements
         this.card = document.getElementById('flashcard');
@@ -79,6 +80,11 @@ class FlashcardApp {
         this.randomCheckbox.addEventListener('change', () => {
             this.syncOptionToggleStyle(this.randomCheckbox);
             this.handleRandomOptionChange();
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && this.isContinuousPlaying && !this.wakeLock) {
+                this.requestWakeLock();
+            }
         });
     }
 
@@ -438,6 +444,32 @@ class FlashcardApp {
         }
     }
 
+    async requestWakeLock() {
+        if (!('wakeLock' in navigator) || this.wakeLock) return;
+        try {
+            const lock = await navigator.wakeLock.request('screen');
+            if (!this.isContinuousPlaying) {
+                lock.release().catch(() => { });
+                return;
+            }
+            this.wakeLock = lock;
+            lock.addEventListener('release', () => {
+                if (this.wakeLock === lock) {
+                    this.wakeLock = null;
+                }
+            });
+        } catch (err) {
+            console.warn('Wake Lock request failed:', err);
+        }
+    }
+
+    releaseWakeLock() {
+        if (!this.wakeLock) return;
+        const lock = this.wakeLock;
+        this.wakeLock = null;
+        lock.release().catch(() => { });
+    }
+
     async startContinuousPlay() {
         if (this.cards.length === 0 || !('speechSynthesis' in window)) return;
         if (this.isListening) {
@@ -453,6 +485,10 @@ class FlashcardApp {
         this.playQueue = this.buildPlayQueue(false);
         this.queuePos = 0;
         this.updateUI();
+
+        // Request screen wake lock without awaiting before first speechSynthesis.speak()
+        // so iOS/iPadOS Safari keeps synchronous user activation for playback
+        this.requestWakeLock();
 
         const voices = this.getAvailableVoices();
         if (voices.length === 0) {
@@ -531,6 +567,7 @@ class FlashcardApp {
             resolveUtterance();
         }
         this.currentUtterance = null;
+        this.releaseWakeLock();
 
         this.updateUI();
         if (completed) {
