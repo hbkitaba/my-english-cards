@@ -19,6 +19,12 @@ class FlashcardApp {
         this.playQueue = [];
         this.queuePos = 0;
         this.wakeLock = null;
+        this.storageKey = 'flashcard_last_file_v1';
+        this.handleDbName = 'FlashcardAppDB';
+        this.handleStoreName = 'handles';
+        this.handleKey = 'lastFileHandle';
+        this.currentFileName = '';
+        this.lastFileHandle = null;
 
         // Elements
         this.card = document.getElementById('flashcard');
@@ -31,6 +37,8 @@ class FlashcardApp {
         this.recordBtn = document.getElementById('play-recording-btn');
         this.fileInput = document.getElementById('file-input');
         this.loadBtn = document.getElementById('load-btn');
+        this.reloadBtn = document.getElementById('reload-btn');
+        this.fileNameEl = document.getElementById('file-name');
         this.cardCount = document.getElementById('card-count');
         this.resultText = document.getElementById('result-text');
         this.feedbackText = document.getElementById('feedback-text');
@@ -41,6 +49,8 @@ class FlashcardApp {
         this.initEventListeners();
         this.initAudio();
         this.initSpeechSynthesis();
+        this.restoreLastFile();
+        this.initSavedFileHandle();
         this.registerServiceWorker();
     }
 
@@ -59,7 +69,8 @@ class FlashcardApp {
     }
 
     initEventListeners() {
-        this.loadBtn.addEventListener('click', () => this.fileInput.click());
+        this.loadBtn.addEventListener('click', () => this.openFilePicker());
+        this.reloadBtn.addEventListener('click', () => this.reloadFromSavedHandle());
         this.fileInput.addEventListener('change', (e) => this.loadFile(e));
         this.nextBtn.addEventListener('click', () => this.handleNext());
         this.prevBtn.addEventListener('click', () => this.handlePrev());
@@ -113,30 +124,212 @@ class FlashcardApp {
         }
     }
 
-    async loadFile(e) {
-        const file = e.target.files[0];
-        if (!file) return;
+    openHandleDB() {
+        if (!('indexedDB' in window)) return Promise.resolve(null);
+        return new Promise((resolve) => {
+            const req = indexedDB.open(this.handleDbName, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(this.handleStoreName)) {
+                    db.createObjectStore(this.handleStoreName);
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+        });
+    }
+
+    async runHandleTx(mode, operation) {
+        let db = null;
+        try {
+            db = await this.openHandleDB();
+            if (!db) return null;
+            return await new Promise((resolve) => {
+                const tx = db.transaction(this.handleStoreName, mode);
+                const store = tx.objectStore(this.handleStoreName);
+                const req = operation(store);
+                tx.oncomplete = () => resolve(req ? req.result : true);
+                tx.onerror = () => resolve(null);
+            });
+        } catch (err) {
+            console.warn('IndexedDB handle operation failed:', err);
+            return null;
+        } finally {
+            if (db) db.close();
+        }
+    }
+
+    saveFileHandle(handle) {
+        return this.runHandleTx('readwrite', (store) => store.put(handle, this.handleKey));
+    }
+
+    loadFileHandle() {
+        return this.runHandleTx('readonly', (store) => store.get(this.handleKey));
+    }
+
+    clearFileHandle() {
+        return this.runHandleTx('readwrite', (store) => store.delete(this.handleKey));
+    }
+
+    saveLastFile(fileName, content) {
+        try {
+            localStorage.setItem(this.storageKey, JSON.stringify({ fileName, content }));
+        } catch (err) {
+            console.warn('Failed to cache file in localStorage:', err);
+        }
+    }
+
+    restoreLastFile() {
+        try {
+            const raw = localStorage.getItem(this.storageKey);
+            if (!raw) return;
+            const data = JSON.parse(raw);
+            if (data && data.fileName && data.content) {
+                this.applyLoadedContent(data.fileName, data.content, false);
+            }
+        } catch (err) {
+            console.warn('Failed to restore cached file:', err);
+        }
+    }
+
+    async initSavedFileHandle() {
+        if (!('showOpenFilePicker' in window)) return;
+        const handle = await this.loadFileHandle();
+        if (!handle) return;
+
+        this.lastFileHandle = handle;
+        this.updateUI();
+
+        // Silently refresh from disk if read permission is already granted
+        try {
+            const perm = await handle.queryPermission({ mode: 'read' });
+            if (perm === 'granted') {
+                const file = await handle.getFile();
+                const content = await file.text();
+                const parsed = this.parseMarkdown(content);
+                if (parsed.length > 0) {
+                    const cachedRaw = localStorage.getItem(this.storageKey);
+                    const cachedContent = cachedRaw ? JSON.parse(cachedRaw).content : null;
+                    if (content !== cachedContent) {
+                        this.applyLoadedContent(file.name, content, false);
+                    }
+                }
+            }
+        } catch (err) {
+            console.warn('Background handle refresh skipped:', err);
+        }
+    }
+
+    async openFilePicker() {
+        if (!('showOpenFilePicker' in window)) {
+            this.fileInput.click();
+            return;
+        }
+
+        const baseOptions = {
+            types: [{
+                description: 'Markdownファイル',
+                accept: { 'text/markdown': ['.md'] }
+            }],
+            multiple: false
+        };
+
+        let handle = null;
+        try {
+            const savedHandle = this.lastFileHandle || await this.loadFileHandle();
+            try {
+                const options = savedHandle ? { ...baseOptions, startIn: savedHandle } : baseOptions;
+                [handle] = await window.showOpenFilePicker(options);
+            } catch (err) {
+                if (err.name === 'AbortError') return;
+                // Retry without startIn if the remembered folder/file handle is no longer valid
+                if (savedHandle) {
+                    [handle] = await window.showOpenFilePicker(baseOptions);
+                } else {
+                    throw err;
+                }
+            }
+        } catch (err) {
+            if (err.name === 'AbortError') return;
+            console.warn('showOpenFilePicker failed, falling back to file input:', err);
+            this.fileInput.click();
+            return;
+        }
+
+        if (!handle) return;
+        const file = await handle.getFile();
+        const content = await file.text();
+        if (this.applyLoadedContent(file.name, content)) {
+            this.lastFileHandle = handle;
+            await this.saveFileHandle(handle);
+            this.updateUI();
+        }
+    }
+
+    async reloadFromSavedHandle() {
+        if (!this.lastFileHandle) return;
+        try {
+            let perm = await this.lastFileHandle.queryPermission({ mode: 'read' });
+            if (perm !== 'granted') {
+                perm = await this.lastFileHandle.requestPermission({ mode: 'read' });
+            }
+            if (perm !== 'granted') {
+                this.showToast('ファイルへのアクセス許可が得られませんでした');
+                return;
+            }
+            const file = await this.lastFileHandle.getFile();
+            const content = await file.text();
+            this.applyLoadedContent(file.name, content);
+        } catch (err) {
+            console.warn('Reload from saved handle failed:', err);
+            this.showToast('再読込できませんでした。ファイルを開き直してください');
+        }
+    }
+
+    applyLoadedContent(fileName, content, showNotification = true) {
+        const parsedCards = this.parseMarkdown(content);
+        if (parsedCards.length === 0) {
+            if (showNotification) {
+                this.showToast('有効なカードが見つかりませんでした');
+            }
+            return false;
+        }
 
         this.stopContinuousPlay();
-        const content = await file.text();
-        this.parseMarkdown(content);
+        this.cards = parsedCards;
+        this.currentFileName = fileName;
+        this.saveLastFile(fileName, content);
 
-        if (this.cards.length > 0) {
-            this.currentIndex = -1;
+        this.currentIndex = -1;
+        this.handleNext();
+        if (showNotification) {
             this.showToast(`${this.cards.length}枚のカードを読み込みました`);
-            this.handleNext();
+        }
+        return true;
+    }
+
+    async loadFile(e) {
+        const file = e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+
+        const content = await file.text();
+        if (this.applyLoadedContent(file.name, content)) {
+            this.lastFileHandle = null;
+            this.clearFileHandle();
+            this.updateUI();
         }
     }
 
     parseMarkdown(content) {
-        this.cards = [];
+        const parsed = [];
         const lines = content.split('\n');
         let currentJa = '';
         let currentEn = '';
 
         const saveCard = () => {
             if (currentJa && currentEn) {
-                this.cards.push({
+                parsed.push({
                     japanese: currentJa.trim(),
                     english: currentEn.trim()
                 });
@@ -163,6 +356,7 @@ class FlashcardApp {
             }
         });
         saveCard();
+        return parsed;
     }
 
     handleNext() {
@@ -230,6 +424,8 @@ class FlashcardApp {
     }
 
     updateUI() {
+        this.fileNameEl.textContent = this.currentFileName || 'ファイル未選択';
+        this.reloadBtn.hidden = !this.lastFileHandle;
         this.cardCount.textContent = `カード: ${this.currentIndex + 1}/${this.cards.length}`;
         this.prevBtn.disabled = this.currentIndex <= 0;
         this.readBtn.disabled = this.currentIndex === -1;

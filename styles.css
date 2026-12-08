@@ -53,9 +53,38 @@ h1 {
     -webkit-text-fill-color: transparent;
 }
 
+.header-title-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 5px;
+}
+
+.header-title-row h1 {
+    margin-bottom: 0;
+    flex-shrink: 0;
+}
+
+.file-name {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
 .controls-top {
     display: flex;
     justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.file-actions {
+    display: flex;
+    gap: 6px;
     align-items: center;
 }
 

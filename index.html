@@ -16,10 +16,16 @@
 <body>
     <div class="app-container">
         <header>
-            <h1>English Flashcards</h1>
+            <div class="header-title-row">
+                <h1>English Flashcards</h1>
+                <div class="file-name" id="file-name"></div>
+            </div>
             <div class="controls-top">
                 <input type="file" id="file-input" accept=".md" hidden>
-                <button id="load-btn" class="secondary-btn">ファイルを開く</button>
+                <div class="file-actions">
+                    <button id="load-btn" class="secondary-btn">ファイルを開く</button>
+                    <button id="reload-btn" class="secondary-btn" hidden title="元ファイルを再読込">再読込</button>
+                </div>
                 <div class="card-count" id="card-count">カード: 0/0</div>
             </div>
         </header>
